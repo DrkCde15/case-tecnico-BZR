@@ -1,7 +1,11 @@
-
 from datetime import datetime
 from typing import Any
-from src.norm import normalizar_processo, converter_valor, converter_data
+from src.norm import (
+    converter_data,
+    converter_valor,
+    normalizar_processo,
+    valor_foi_normalizado,
+)
 
 def validar_evento(evento: dict[str, Any]) -> tuple[dict | None, list[str]]:
     """
@@ -39,7 +43,7 @@ def validar_evento(evento: dict[str, Any]) -> tuple[dict | None, list[str]]:
         problemas.append("Valor ausente ou inválido.")
     elif valor <= 0:
         problemas.append("Valor deve ser positivo para um pagamento.")
-    elif valor != valor_original:
+    elif valor_foi_normalizado(valor_original, valor):
         ajustes.append("Valor convertido para formato decimal.")
 
     data_original = evento.get("data_pagamento")

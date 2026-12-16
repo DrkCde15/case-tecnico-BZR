@@ -47,6 +47,13 @@ class TestValidarEvento:
         assert validacao["evento"]["valor"] == Decimal("2500.50")
         assert "Valor convertido para formato decimal." in validacao["ajustes"]
 
+    def test_string_decimal_canonica_nao_gera_ajuste_de_valor(self):
+        validacao, problemas = validar_evento(evento(valor="2500.50"))
+
+        assert problemas == []
+        assert validacao["evento"]["valor"] == Decimal("2500.50")
+        assert "Valor convertido para formato decimal." not in validacao["ajustes"]
+
     def test_normaliza_data_brasileira(self):
         validacao, problemas = validar_evento(evento(data_pagamento="10/04/2025"))
 

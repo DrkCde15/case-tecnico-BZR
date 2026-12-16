@@ -1,13 +1,10 @@
-
 import re
 import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
-
 FUSO_TRIBUNAL = ZoneInfo("America/Sao_Paulo")
-
 
 def normalizar_processo(valor: str) -> str | None:
     """
@@ -91,6 +88,22 @@ def converter_valor(valor) -> Decimal | None:
 
     except (InvalidOperation, ValueError):
         return None
+
+
+def valor_foi_normalizado(valor_original, valor_convertido: Decimal | None) -> bool:
+    """
+    Indica se o valor original precisou de normalização de formato ao virar Decimal.
+
+    Strings já no formato decimal canônico (ex.: ``"45000.00"``) não são
+    consideradas alteradas.
+    """
+    if valor_convertido is None:
+        return False
+
+    if isinstance(valor_original, str):
+        return valor_original != str(valor_convertido)
+
+    return valor_convertido != valor_original
 
 
 def converter_data(valor) -> date | None:
