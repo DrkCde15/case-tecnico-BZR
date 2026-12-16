@@ -126,6 +126,19 @@ def testar_banco_limpo(args, resultados):
         "character varying(25)",
         resultados,
     )
+    conferir(
+        "colunas de prazo em precatorio",
+        consultar(
+            args,
+            BANCO_LIMPO,
+            "SELECT string_agg(column_name, ',' ORDER BY column_name) "
+            "FROM information_schema.columns "
+            "WHERE table_name = 'precatorio' "
+            "AND column_name IN ('apresentado_em', 'prazo_pagamento')",
+        ),
+        "apresentado_em,prazo_pagamento",
+        resultados,
+    )
 
     regras = [
         (

@@ -1,7 +1,9 @@
 BEGIN;
 
 ALTER TABLE precatorio
-    ALTER COLUMN numero_processo TYPE VARCHAR(25);
+    ALTER COLUMN numero_processo TYPE VARCHAR(25),
+    ADD COLUMN apresentado_em DATE,
+    ADD COLUMN prazo_pagamento DATE;
 
 ALTER TABLE precatorio
     ADD CONSTRAINT precatorio_numero_processo_cnj
