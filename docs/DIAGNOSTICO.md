@@ -101,8 +101,9 @@ sem conciliação. A consequência é que nenhuma das duas pode ser tratada como
 verdade sozinha.
 
 **Tratamento na limpeza.** `saida/relatorio_limpeza.json`, chave
-`reconciliacao`, lista `0056789` fora do tribunal e `0067890` ausente no hub. As
-divergências de valor e ente não são resolvidas automaticamente.
+`reconciliacao`, lista `0056789` fora do tribunal, `0067890` ausente no hub e
+as divergências de `valor_face` e `ente_devedor` em `divergencias_conteudo`,
+sem escolher automaticamente qual fonte prevalece.
 
 ### 4. Alto — Prazos de pagamento calculados errados
 
@@ -164,9 +165,10 @@ ente: a documentação não cobre `apresentacoes.json` nem `hub.csv`.
 aos arquivos reais. A consequência é a base vazia ou parcial, que explica os
 números errados.
 
-**Tratamento na limpeza.** O leitor aceita os formatos reais (latin-1, `;`,
-valor brasileiro, data brasileira, timestamp com fuso) e o relatório registra
-"Divergências de documentação" para o delimitador do `tribunal.csv`.
+**Tratamento na limpeza.** O leitor (`src/loader.py`) aceita os formatos reais
+(latin-1, `;`, valor brasileiro, data brasileira, timestamp com fuso) e o
+relatório registra em `divergencias_documentacao` o delimitador, a codificação
+de `tribunal.csv`, os arquivos ausentes na documentação e os desvios de contrato.
 
 ### 7. Médio — Nomes de campo diferentes dos documentados
 
@@ -263,9 +265,10 @@ incompleta) no banco, não na origem. A consequência é o item 2.
 O SQL está em `migrations/001_prevencao.sql` e deve ser aplicado em uma
 transação. Ele:
 
-- muda `numero_processo` para `VARCHAR(25)` e adiciona um CHECK do padrão CNJ
-  (criado como `NOT VALID` para não bloquear a migração; validar depois de
-  corrigir os dados antigos);
+- muda `numero_processo` para `VARCHAR(25)`, adiciona `apresentado_em` e
+  `prazo_pagamento` em `precatorio` e inclui um CHECK do padrão CNJ (criado como
+  `NOT VALID` para não bloquear a migração; validar depois de corrigir os dados
+  antigos);
 - cria `importacao`, com `hash_arquivo` único, e `pagamento_staging`, que
   recebe as linhas cruas e serve de quarentena;
 - remove duplicatas idênticas de `pagamento` e adiciona `UNIQUE (evento_id)`;
@@ -273,12 +276,12 @@ transação. Ele:
 - corrige os CHECK de tipo e de valor, permitindo estorno negativo;
 - cria os índices de conciliação e de importação.
 
-Com isso, a importação passa a ser: registrar o arquivo em `importacao`; gravar
-as linhas cruas em `pagamento_staging`; normalizar e mover as válidas para
-`pagamento` com `INSERT ... ON CONFLICT (evento_id) DO UPDATE` apenas quando
-`atualizado_em` for maior; marcar o resto como `rejeitado` com o motivo. Tudo em
-uma transação. Reenviar o mesmo arquivo esbarra no `hash_arquivo` único e não
-altera o total.
+A implementação de persistência em `src/importador.py` segue esse fluxo: registra
+o arquivo em `importacao`; grava as linhas cruas em `pagamento_staging`;
+normaliza e move as válidas para `pagamento` com
+`INSERT ... ON CONFLICT (evento_id) DO UPDATE` apenas quando `atualizado_em` for
+maior; marca o resto como `rejeitado` com o motivo. Tudo em uma transação.
+Reenviar o mesmo arquivo esbarra no `hash_arquivo` único e não altera o total.
 
 O `UNIQUE (evento_id)` é o que impede o problema do `ev-002`. Se a resposta à
 dúvida 8 for que o id é único apenas dentro do processo, a restrição deve ser

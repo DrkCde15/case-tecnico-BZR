@@ -14,6 +14,7 @@ src/norm.py               normalização de processo, nome, valor e data
 src/validacao.py          validação e classificação dos eventos de pagamento
 src/prazo.py              regra constitucional de prazo (2 de abril)
 src/limpeza.py            limpeza dos arquivos e geração do relatório
+src/importador.py         persistência idempotente em PostgreSQL via staging
 tests/                    testes das camadas acima
 docs/DIAGNOSTICO.md       diagnóstico, prevenção e dúvidas
 migrations/001_prevencao.sql  correções de schema e controle de importação
@@ -91,3 +92,8 @@ Os testes cobrem as camadas de entrada e validação:
 
 - Ferramentas: Opencode (geração de sugestões de código e testes) e ChatGPT
   (arquitetura do projeto).
+- Conferência: revisão manual de todas as regras contra os arquivos reais em
+  `dados/`, `docs/DOCUMENTACAO_TRIBUNAL.md` e `docs/ENUNCIADO.md`; checagem dos
+  artefatos gerados em `saida/`; execução da suíte `pytest` (incluindo casos de
+  borda como duplicatas conflitantes, fuso horário e data de corte de 2 de
+  abril); e validação transacional do SQL com `scripts/testar_prevencao.py`.
