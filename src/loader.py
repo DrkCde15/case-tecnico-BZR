@@ -1,6 +1,8 @@
 import csv
 import json
+from pathlib import Path
 import pandas as pd
+
 
 def load_json(file):
     """
@@ -12,7 +14,8 @@ def load_json(file):
     Returns:
         O conteúdo do arquivo já desserializado pelo módulo ``json``.
     """
-    with file.open("r", encoding="utf-8-sig") as f:
+    caminho = Path(file)
+    with caminho.open("r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -32,7 +35,8 @@ def load_csv(file):
         Um ``pandas.DataFrame`` com a lista de linhas, expondo o delimitador e a
         codificação detectados em ``df.attrs``.
     """
-    raw = file.read_bytes()
+    caminho = Path(file)
+    raw = caminho.read_bytes()
     try:
         content = raw.decode("utf-8-sig")
         encoding = "utf-8"
@@ -49,7 +53,7 @@ def load_csv(file):
 
     reader = csv.DictReader(content.splitlines(), delimiter=delimiter)
     rows = [
-        {str(k).strip(): (v or "").strip() for k, v in row.items()}
+        {str(k).strip(): (v or "").strip() for k, v in row.items() if k is not None}
         for row in reader
     ]
     df = pd.DataFrame(rows)

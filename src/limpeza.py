@@ -3,11 +3,13 @@ import json
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from src.loader import load_csv, load_json
 from src.norm import (
     converter_data,
     converter_valor,
     normalizar_nome,
     normalizar_processo,
+    valor_foi_normalizado,
 )
 from src.prazo import calcular_prazo
 from src.validacao import classificar_eventos
@@ -25,10 +27,10 @@ ARQUIVOS = {
 
 # Os formatos documentados e os formatos encontrados
 # nos arquivos podem ser diferentes.
-DELIMITADORES_DOCUMENTADOS = {
-    "tribunal": ",",
-    "hub": ",",
+CONTRATOS_DOCUMENTADOS = {
+    "tribunal": {"delimitador": ",", "encoding": "utf-8"},
 }
+ARQUIVOS_NAO_DOCUMENTADOS = {"apresentacoes", "hub"}
 
 ARQUIVOS_JSON = {"pagamentos", "apresentacoes"}
 
@@ -104,47 +106,31 @@ def salvar_csv(caminho, registros):
 
 def carregar_json(caminho):
     """Lê um arquivo JSON em UTF-8, ignorando eventual BOM."""
+    caminho = Path(caminho)
     if not caminho.exists():
         raise FileNotFoundError(
             f"Arquivo não encontrado: {caminho}"
         )
 
-    with caminho.open("r", encoding="utf-8-sig") as arquivo:
-        return json.load(arquivo)
+    return load_json(caminho)
+
+
+def carregar_csv_com_metadados(caminho):
+    """Lê um CSV via ``src.loader.load_csv`` e retorna registros e metadados."""
+    caminho = Path(caminho)
+    if not caminho.exists():
+        raise FileNotFoundError(
+            f"Arquivo não encontrado: {caminho}"
+        )
+
+    df = load_csv(caminho)
+    return df.to_dict(orient="records"), dict(df.attrs)
 
 
 def carregar_csv(caminho):
-    """Lê um CSV detectando a codificação e o delimitador.
-
-    Tenta UTF-8 (ignorando BOM) e recorre a latin-1 em caso de falha. Retorna
-    os registros e o delimitador detectado, que pode divergir da documentação.
-    """
-    if not caminho.exists():
-        raise FileNotFoundError(
-            f"Arquivo não encontrado: {caminho}"
-        )
-
-    bruto = caminho.read_bytes()
-
-    try:
-        conteudo = bruto.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        conteudo = bruto.decode("latin-1")
-
-    try:
-        delimitador = csv.Sniffer().sniff(
-            conteudo[:4096],
-            delimiters=",;"
-        ).delimiter
-    except csv.Error:
-        delimitador = ","
-
-    leitor = csv.DictReader(
-        conteudo.splitlines(),
-        delimiter=delimitador
-    )
-
-    return list(leitor), delimitador
+    """Lê um CSV detectando a codificação e o delimitador."""
+    registros, attrs = carregar_csv_com_metadados(caminho)
+    return registros, attrs["delimiter"]
 
 
 def preparar_resultado():
@@ -178,88 +164,15 @@ def resumir_resultado(resultado):
     }
 
 
-def _processar_chave(
-    processos,
-    resultado,
-    chave,
-    indice,
-    registro,
-    normalizado,
-    ajustes,
-    motivo_duplicata,
-    motivo_conflito,
-):
-    """Guarda o primeiro registro de cada chave e resolve repetições.
-
-    Registros idênticos viram descarte; registros divergentes para a mesma
-    chave marcam conflito e vão para pendentes, junto com o primeiro registro.
-    """
-    anterior = processos.get(chave)
-
-    if anterior is None:
-        processos[chave] = {
-            "indice": indice,
-            "original": registro,
-            "normalizado": normalizado,
-            "conflito": False,
-            "ajustes": ajustes,
-        }
-        return
-
-    if anterior["normalizado"] == normalizado:
-        resultado["descartados"].append({
-            "indice": indice,
-            "registro": registro,
-            "motivo": motivo_duplicata,
-        })
-        return
-
-    anterior["conflito"] = True
-
-    registrar_pendente(
-        resultado,
-        anterior["indice"],
-        anterior["original"],
-        [motivo_conflito],
-    )
-    registrar_pendente(
-        resultado,
-        indice,
-        registro,
-        [motivo_conflito],
-    )
-
-
-def _finalizar(processos, resultado):
-    """Distribui os registros aceitos entre importáveis e as demais listas."""
-    for item in processos.values():
-        if item["conflito"]:
-            continue
-
-        resultado["importaveis"].append(item["normalizado"])
-
-        if item["ajustes"]:
-            resultado["corrigidos"].append({
-                "indice": item["indice"],
-                "original": item["original"],
-                "normalizado": item["normalizado"],
-                "ajustes": item["ajustes"],
-            })
-        else:
-            resultado["aprovados_sem_alteracao"].append({
-                "indice": item["indice"],
-            })
-
-    return resultado
-
-
 def _classificar(registros, normalizar, motivo_duplicata, motivo_conflito):
     """Aplica a normalização de cada registro e resolve duplicatas por processo.
 
-    `normalizar` deve devolver (processo, normalizado, motivos, ajustes).
+    Agrupa todos os registros válidos pela chave antes de decidir: se todas as
+    ocorrências normalizadas forem idênticas, mantém a primeira e descarta as
+    demais; se houver divergência de conteúdo, envia todas para pendências.
     """
     resultado = preparar_resultado()
-    processos = {}
+    grupos = {}
 
     for indice, registro in enumerate(registros):
         if not isinstance(registro, dict):
@@ -277,19 +190,52 @@ def _classificar(registros, normalizar, motivo_duplicata, motivo_conflito):
             registrar_pendente(resultado, indice, registro, motivos)
             continue
 
-        _processar_chave(
-            processos,
-            resultado,
-            processo,
-            indice,
-            registro,
-            normalizado,
-            ajustes,
-            motivo_duplicata,
-            motivo_conflito,
+        grupos.setdefault(processo, []).append({
+            "indice": indice,
+            "original": registro,
+            "normalizado": normalizado,
+            "ajustes": ajustes,
+        })
+
+    for itens in grupos.values():
+        primeiro = itens[0]
+        todos_identicos = all(
+            item["normalizado"] == primeiro["normalizado"]
+            for item in itens[1:]
         )
 
-    return _finalizar(processos, resultado)
+        if not todos_identicos:
+            for item in itens:
+                registrar_pendente(
+                    resultado,
+                    item["indice"],
+                    item["original"],
+                    [motivo_conflito],
+                )
+            continue
+
+        resultado["importaveis"].append(primeiro["normalizado"])
+
+        if primeiro["ajustes"]:
+            resultado["corrigidos"].append({
+                "indice": primeiro["indice"],
+                "original": primeiro["original"],
+                "normalizado": primeiro["normalizado"],
+                "ajustes": primeiro["ajustes"],
+            })
+        else:
+            resultado["aprovados_sem_alteracao"].append({
+                "indice": primeiro["indice"],
+            })
+
+        for item in itens[1:]:
+            resultado["descartados"].append({
+                "indice": item["indice"],
+                "registro": item["original"],
+                "motivo": motivo_duplicata,
+            })
+
+    return resultado
 
 
 def _normalizar_apresentacao(registro):
@@ -309,19 +255,27 @@ def _normalizar_apresentacao(registro):
     processo = normalizar_processo(processo_original)
     data_apresentacao = converter_data(data_original)
 
-    if processo is None:
+    if campo_processo is None:
+        motivos.append("Coluna de número do processo ausente.")
+    elif processo is None:
         motivos.append("Número do processo inválido.")
     elif processo_original != processo:
         ajustes.append("Número CNJ normalizado.")
 
-    if data_apresentacao is None:
+    if campo_data is None:
+        motivos.append("Coluna de data de apresentação ausente.")
+    elif data_apresentacao is None:
         motivos.append("Data de apresentação inválida.")
     elif str(data_original) != data_apresentacao.isoformat():
         ajustes.append("Data de apresentação normalizada.")
 
     normalizado = dict(registro)
-    normalizado[campo_processo] = processo
-    normalizado[campo_data] = data_apresentacao
+
+    if campo_processo and processo is not None:
+        normalizado[campo_processo] = processo
+
+    if campo_data and data_apresentacao is not None:
+        normalizado[campo_data] = data_apresentacao
 
     return processo, normalizado, motivos, ajustes
 
@@ -371,7 +325,7 @@ def _normalizar_csv(registro, origem):
         motivos.append("Valor ausente ou inválido.")
     elif valor is not None and valor < 0:
         motivos.append("Valor negativo.")
-    elif valor is not None and valor != valor_original:
+    elif valor is not None and valor_foi_normalizado(valor_original, valor):
         ajustes.append("Valor monetário normalizado.")
 
     normalizado = dict(registro)
@@ -417,14 +371,17 @@ def _normalizar_hub(registro, normalizado, motivos, ajustes):
 
     if apresentado_em is not None:
         esperado = calcular_prazo(apresentado_em)
-        prazo_atual = converter_data(normalizado.get("prazo_pagamento"))
+        chave_prazo = campo_prazo or "prazo_pagamento"
+        prazo_atual = converter_data(prazo_original) if campo_prazo else None
 
-        normalizado["prazo_pagamento"] = esperado
+        normalizado[chave_prazo] = esperado
 
         if prazo_atual != esperado:
             ajustes.append(
                 "Prazo de pagamento recalculado pela regra constitucional."
             )
+        elif campo_prazo and str(prazo_original) != esperado.isoformat():
+            ajustes.append(f"Data da coluna {chave_prazo} normalizada.")
 
         return
 
@@ -478,8 +435,92 @@ def _processos(resultado):
     }
 
 
+def _indexar_por_processo(resultado):
+    """Mapeia número de processo normalizado para o registro importável."""
+    if not resultado:
+        return {}
+
+    return {
+        registro.get("numero_processo") or registro.get("processo"): registro
+        for registro in resultado["importaveis"]
+        if registro.get("numero_processo") or registro.get("processo")
+    }
+
+
+def _reconciliar_conteudo(resultados):
+    """Detecta divergências de ente, valor_face e apresentado_em entre fontes."""
+    tribunal = _indexar_por_processo(resultados.get("tribunal"))
+    hub = _indexar_por_processo(resultados.get("hub"))
+    apresentacoes = _indexar_por_processo(resultados.get("apresentacoes"))
+
+    divergencias = []
+
+    for processo in sorted(set(tribunal) & set(hub)):
+        reg_tribunal = tribunal[processo]
+        reg_hub = hub[processo]
+
+        ente_tribunal = normalizar_nome(
+            reg_tribunal.get("ente_devedor") or reg_tribunal.get("ente") or ""
+        )
+        ente_hub = normalizar_nome(
+            reg_hub.get("ente") or reg_hub.get("ente_devedor") or ""
+        )
+        if ente_tribunal and ente_hub and ente_tribunal != ente_hub:
+            divergencias.append({
+                "processo": processo,
+                "campo": "ente_devedor",
+                "tribunal": ente_tribunal,
+                "hub": ente_hub,
+            })
+
+        valor_tribunal = converter_valor(
+            reg_tribunal.get("valor_face") if "valor_face" in reg_tribunal
+            else reg_tribunal.get("valor")
+        )
+        valor_hub = converter_valor(
+            reg_hub.get("valor_face") if "valor_face" in reg_hub
+            else reg_hub.get("valor")
+        )
+        if (
+            valor_tribunal is not None
+            and valor_hub is not None
+            and valor_tribunal != valor_hub
+        ):
+            divergencias.append({
+                "processo": processo,
+                "campo": "valor_face",
+                "tribunal": valor_tribunal,
+                "hub": valor_hub,
+                "diferenca": valor_hub - valor_tribunal,
+            })
+
+    for processo in sorted(set(hub) & set(apresentacoes)):
+        reg_hub = hub[processo]
+        reg_apres = apresentacoes[processo]
+
+        _, data_hub_raw = obter_campo(
+            reg_hub,
+            ["apresentado_em", "data_apresentacao", "data_apresentação"],
+        )
+        _, data_apres_raw = obter_campo(
+            reg_apres,
+            ["apresentado_em", "data_apresentacao", "data_apresentação"],
+        )
+        data_hub = converter_data(data_hub_raw)
+        data_apres = converter_data(data_apres_raw)
+        if data_hub and data_apres and data_hub != data_apres:
+            divergencias.append({
+                "processo": processo,
+                "campo": "apresentado_em",
+                "hub": data_hub,
+                "apresentacoes": data_apres,
+            })
+
+    return divergencias
+
+
 def reconciliar_processos(resultados):
-    """Compara os processos importados de cada fonte com a lista do tribunal."""
+    """Compara presença e conteúdo dos processos importados entre as fontes."""
     por_fonte = {
         nome: _processos(resultado)
         for nome, resultado in resultados.items()
@@ -497,6 +538,7 @@ def reconciliar_processos(resultados):
             for nome, processos in por_fonte.items()
             if nome != "tribunal" and tribunal - processos
         },
+        "divergencias_conteudo": _reconciliar_conteudo(resultados),
     }
 
 
@@ -571,6 +613,85 @@ def imprimir_resumo(resultados, divergencias):
             print(f"  {arquivo.name}")
 
 
+def coletar_divergencias_documentacao(resultados, metadados_csv):
+    """Resume divergências entre os arquivos recebidos e DOCUMENTACAO_TRIBUNAL.md."""
+    divergencias = []
+
+    for origem, contrato in CONTRATOS_DOCUMENTADOS.items():
+        attrs = metadados_csv.get(origem)
+        if not attrs:
+            continue
+
+        delimitador = attrs.get("delimiter")
+        if delimitador and delimitador != contrato["delimitador"]:
+            divergencias.append({
+                "arquivo": ARQUIVOS[origem].name,
+                "problema": "Delimitador diferente do documentado.",
+                "delimitador_documentado": contrato["delimitador"],
+                "delimitador_encontrado": delimitador,
+            })
+
+        encoding = attrs.get("encoding")
+        if encoding and encoding != contrato["encoding"]:
+            divergencias.append({
+                "arquivo": ARQUIVOS[origem].name,
+                "problema": "Codificação diferente da documentada.",
+                "encoding_documentado": contrato["encoding"],
+                "encoding_encontrado": encoding,
+            })
+
+    for origem in sorted(ARQUIVOS_NAO_DOCUMENTADOS):
+        if origem in resultados:
+            divergencias.append({
+                "arquivo": ARQUIVOS[origem].name,
+                "problema": (
+                    "Arquivo ausente na documentação do tribunal "
+                    "(DOCUMENTACAO_TRIBUNAL.md)."
+                ),
+            })
+
+    pagamentos = resultados.get("pagamentos", {})
+    if any(
+        item["registro"].get("tipo") not in (None, "pagamento")
+        for item in pagamentos.get("pendentes", [])
+        if isinstance(item.get("registro"), dict)
+    ):
+        divergencias.append({
+            "arquivo": ARQUIVOS["pagamentos"].name,
+            "problema": (
+                "Evento com tipo diferente de 'pagamento' "
+                "(ex.: 'estorno'), contrariando a documentação."
+            ),
+        })
+
+    for origem in ("pagamentos", "tribunal"):
+        ajustes = [
+            ajuste
+            for item in resultados.get(origem, {}).get("corrigidos", [])
+            for ajuste in item.get("ajustes", [])
+        ]
+        if any("CNJ" in a or "processo" in a for a in ajustes):
+            divergencias.append({
+                "arquivo": ARQUIVOS[origem].name,
+                "problema": "Número do processo sem máscara CNJ documentada.",
+            })
+        if any("Valor" in a for a in ajustes):
+            divergencias.append({
+                "arquivo": ARQUIVOS[origem].name,
+                "problema": (
+                    "Valor monetário em texto/formato brasileiro em vez de "
+                    "número com ponto decimal."
+                ),
+            })
+        if any("Data" in a for a in ajustes):
+            divergencias.append({
+                "arquivo": ARQUIVOS[origem].name,
+                "problema": "Data fora do padrão AAAA-MM-DD documentado.",
+            })
+
+    return divergencias
+
+
 def executar_limpeza():
     """Executa a limpeza das quatro fontes e grava base e relatório na saída."""
     print("=" * 60)
@@ -585,22 +706,14 @@ def executar_limpeza():
             carregar_json(ARQUIVOS["apresentacoes"])
         ),
     }
-    divergencias = []
+    metadados_csv = {}
 
     for origem in ("tribunal", "hub"):
-        registros, delimitador = carregar_csv(ARQUIVOS[origem])
+        registros, attrs = carregar_csv_com_metadados(ARQUIVOS[origem])
         resultados[origem] = limpar_csv(registros, origem)
+        metadados_csv[origem] = attrs
 
-        documentado = DELIMITADORES_DOCUMENTADOS[origem]
-
-        if delimitador != documentado:
-            divergencias.append({
-                "arquivo": ARQUIVOS[origem].name,
-                "problema": "Delimitador diferente do documentado.",
-                "delimitador_documentado": documentado,
-                "delimitador_encontrado": delimitador,
-            })
-
+    divergencias = coletar_divergencias_documentacao(resultados, metadados_csv)
     relatorio = montar_relatorio(resultados, divergencias)
 
     gravar_saidas(resultados, relatorio)

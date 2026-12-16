@@ -75,6 +75,24 @@ class TestLimparApresentacoes:
         assert resultado["importaveis"] == []
         assert len(resultado["pendentes"]) == 2
 
+    def test_tres_ocorrencias_conflitantes_nao_descartam_nem_duplicam(self):
+        resultado = limpeza.limpar_apresentacoes([
+            apresentacao(apresentado_em="2024-01-01"),
+            apresentacao(apresentado_em="2025-01-01"),
+            apresentacao(apresentado_em="2024-01-01"),
+        ])
+
+        assert resultado["importaveis"] == []
+        assert resultado["descartados"] == []
+        assert [item["indice"] for item in resultado["pendentes"]] == [0, 1, 2]
+
+    def test_campo_ausente_nao_insere_chave_none(self):
+        resultado = limpeza.limpar_apresentacoes([{"processo": PROCESSO}])
+
+        assert resultado["importaveis"] == []
+        assert "Coluna de data de apresentação ausente." in resultado["pendentes"][0]["motivos"]
+        assert None not in resultado["pendentes"][0]["registro"]
+
     def test_data_invalida_vai_para_pendentes(self):
         resultado = limpeza.limpar_apresentacoes([
             apresentacao(apresentado_em="31/02/2025"),
@@ -182,6 +200,38 @@ class TestLimparHub:
             in resultado["pendentes"][0]["motivos"]
         )
 
+    def test_atualiza_coluna_data_prazo_sem_criar_prazo_pagamento(self):
+        registro = {
+            "processo": PROCESSO,
+            "ente": "MUNICIPIO DE SAO PAULO",
+            "valor_face": "45000.00",
+            "apresentado_em": "2025-04-02",
+            "data_prazo": "2027-12-31",
+        }
+
+        resultado = limpeza.limpar_csv([registro], "hub")
+        item = resultado["importaveis"][0]
+
+        assert item["data_prazo"] == date(2026, 12, 31)
+        assert "prazo_pagamento" not in item
+        assert resultado["corrigidos"][0]["ajustes"] == [
+            "Prazo de pagamento recalculado pela regra constitucional."
+        ]
+
+    def test_registro_canonico_vai_para_aprovados_sem_alteracao(self):
+        registro = {
+            "processo": PROCESSO,
+            "ente": "MUNICIPIO DE SAO PAULO",
+            "valor_face": "45000.00",
+            "apresentado_em": "2025-04-02",
+            "prazo_pagamento": "2026-12-31",
+        }
+
+        resultado = limpeza.limpar_csv([registro], "hub")
+
+        assert resultado["corrigidos"] == []
+        assert len(resultado["aprovados_sem_alteracao"]) == 1
+
 
 class TestRelatorio:
     def test_resumir_resultado(self):
@@ -235,8 +285,76 @@ class TestRelatorio:
         assert relatorio["reconciliacao"] == {
             "fora_do_tribunal": {},
             "tribunal_ausente_em": {},
+            "divergencias_conteudo": [],
         }
         assert relatorio["divergencias_documentacao"] == []
+
+    def test_reconciliar_detecta_divergencias_de_valor_ente_e_data(self):
+        resultados = {
+            "tribunal": resultado_com([{
+                "numero_processo": PROCESSO,
+                "ente_devedor": "UNIAO",
+                "valor_face": Decimal("30000.00"),
+            }]),
+            "hub": resultado_com([{
+                "processo": PROCESSO,
+                "ente": "MUNICIPIO DE SANTOS",
+                "valor_face": Decimal("31000.00"),
+                "apresentado_em": date(2025, 4, 2),
+            }]),
+            "apresentacoes": resultado_com([{
+                "processo": PROCESSO,
+                "apresentado_em": date(2025, 4, 3),
+            }]),
+        }
+
+        reconciliacao = limpeza.reconciliar_processos(resultados)
+
+        assert reconciliacao["divergencias_conteudo"] == [
+            {
+                "processo": PROCESSO,
+                "campo": "ente_devedor",
+                "tribunal": "UNIAO",
+                "hub": "MUNICIPIO DE SANTOS",
+            },
+            {
+                "processo": PROCESSO,
+                "campo": "valor_face",
+                "tribunal": Decimal("30000.00"),
+                "hub": Decimal("31000.00"),
+                "diferenca": Decimal("1000.00"),
+            },
+            {
+                "processo": PROCESSO,
+                "campo": "apresentado_em",
+                "hub": date(2025, 4, 2),
+                "apresentacoes": date(2025, 4, 3),
+            },
+        ]
+
+    def test_coletar_divergencias_documentacao(self):
+        resultados = {
+            "pagamentos": {
+                "pendentes": [{"registro": {"tipo": "estorno"}}],
+                "corrigidos": [{"ajustes": ["Número do processo normalizado."]}],
+            },
+            "apresentacoes": {},
+            "tribunal": {"corrigidos": [{"ajustes": ["Valor monetário normalizado."]}]},
+            "hub": {},
+        }
+        metadados = {
+            "tribunal": {"delimiter": ";", "encoding": "latin-1"},
+            "hub": {"delimiter": ",", "encoding": "utf-8"},
+        }
+
+        divergencias = limpeza.coletar_divergencias_documentacao(resultados, metadados)
+        problemas = {(d["arquivo"], d["problema"]) for d in divergencias}
+
+        assert ("tribunal.csv", "Delimitador diferente do documentado.") in problemas
+        assert ("tribunal.csv", "Codificação diferente da documentada.") in problemas
+        assert any(a == "apresentacoes.json" for a, _ in problemas)
+        assert any(a == "hub.csv" for a, _ in problemas)
+        assert any(a == "pagamentos.json" and "estorno" in p for a, p in problemas)
 
 
 class TestSerializacao:
